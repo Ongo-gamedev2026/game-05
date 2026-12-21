@@ -52,11 +52,15 @@
         <!-- 시작 화면 -->
         <div id="startScreen" class="ui-layer">
             <h1 class="text-5xl font-extrabold mb-4 text-transparent bg-clip-text bg-gradient-to-br from-yellow-300 to-yellow-600 drop-shadow-lg">점프 어드벤처</h1>
-            <div class="bg-white/10 p-5 rounded-xl mb-8 text-sm text-center border border-white/20 shadow-lg">
+            <div class="bg-white/10 p-5 rounded-xl mb-6 text-sm text-center border border-white/20 shadow-lg w-5/6">
                 <p class="mb-2">🖱️ <b>마우스</b>: 점프할 방향 조준 (포물선)</p>
-                <p class="mb-2">⌨️ <b>스페이스바 (꾹~)</b>: 파워 게이지 채우기</p>
-                <p class="mb-2">⚡ <b>스페이스바 (떼기)</b>: 점프!</p>
-                <p class="mt-4 text-green-400 font-bold">초록색(Perfect) 구역에 맞춰야 강력합니다!</p>
+                <p class="mb-2">⌨️ <b>스페이스바 / 좌클릭 (꾹~)</b>: 파워 게이지 채우기</p>
+                <p class="mb-2">⚡ <b>떼기</b>: 점프!</p>
+                <p class="mt-3 text-green-400 font-bold">초록색(Perfect) 구역에 맞춰야 강력합니다!</p>
+                <div class="mt-3 pt-3 border-t border-white/20 text-xs text-left space-y-1.5">
+                    <p class="text-sky-300">🧊 <b>얼음 발판</b>: 착지하면 미끄러지니 균형에 주의하세요!</p>
+                    <p class="text-rose-400">🔥 <b>용암 발판</b>: 뜨거워서 파워 게이지 속도가 2배 빨라집니다!</p>
+                </div>
             </div>
             <button class="btn" id="startBtn">게임 시작</button>
         </div>
@@ -103,6 +107,7 @@
         let gameState = 'START'; 
         let mouseX = 200, mouseY = 300;
         let isSpacePressed = false;
+        let chargeInput = null; // 현재 게이지를 충전 중인 입력 ('SPACE' | 'MOUSE' | null)
         
         let cameraY = 0;
         let gaugeAngle = 0;
@@ -110,6 +115,7 @@
 
         let lastJumpQuality = 'NONE'; 
         let isOnLava = false;
+        let isOnIce = false;
         let showShop = false; 
 
         // 상점 아이템 관련 상태 변수
@@ -119,9 +125,426 @@
         let merchantVisited = false;
         let savedPosition = null;
 
+        // 타이머 상태 변수
+        let elapsedTime = 0;
+        let lastFrameTime = 0;
+
+        // 특수 발판 파티클 배열
+        let particles = [];
+
+        // 연속 퍼펙트 콤보 상태 및 이펙트 배열
+        let perfectCombo = 0;
+        let comboPopupTime = 0;
+        let comboParticles = [];
+        let comboShockwaves = [];
+
         // ==========================================
         // 3. 게임 객체 (클래스)
         // ==========================================
+        class Particle {
+            constructor(x, y, vx, vy, size, color, life, type = 'SPARK') {
+                this.x = x;
+                this.y = y;
+                this.vx = vx;
+                this.vy = vy;
+                this.size = size;
+                this.color = color;
+                this.life = life;
+                this.maxLife = life;
+                this.type = type;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                if (this.type === 'LAVA') {
+                    this.vx += (Math.random() - 0.5) * 0.12;
+                } else if (this.type === 'ICE') {
+                    this.vy += 0.04;
+                }
+                this.life--;
+            }
+
+            draw() {
+                const alpha = Math.max(0, this.life / this.maxLife);
+                ctx.save();
+                ctx.globalAlpha = alpha;
+
+                if (this.type === 'ICE') {
+                    // 반짝이는 다이아몬드 형태 얼음 결정
+                    ctx.translate(this.x, this.y);
+                    ctx.fillStyle = this.color;
+                    ctx.shadowColor = '#7dd3fc';
+                    ctx.shadowBlur = 8;
+                    ctx.beginPath();
+                    ctx.moveTo(0, -this.size);
+                    ctx.lineTo(this.size * 0.7, 0);
+                    ctx.lineTo(0, this.size);
+                    ctx.lineTo(-this.size * 0.7, 0);
+                    ctx.closePath();
+                    ctx.fill();
+                } else {
+                    // 빛나는 용암 불티
+                    ctx.fillStyle = this.color;
+                    ctx.shadowColor = '#fb923c';
+                    ctx.shadowBlur = 10;
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.size * alpha + 0.5, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.restore();
+            }
+        }
+
+        function spawnPlatformParticles(p, count = 1) {
+            for (let i = 0; i < count; i++) {
+                const px = p.x + Math.random() * p.width;
+                if (p.type === 'ICE') {
+                    particles.push(new Particle(
+                        px,
+                        p.y + Math.random() * p.height,
+                        (Math.random() - 0.5) * 0.6,
+                        -0.4 - Math.random() * 0.8,
+                        2.5 + Math.random() * 2.5,
+                        Math.random() > 0.4 ? '#e0f2fe' : '#7dd3fc',
+                        28 + Math.random() * 20,
+                        'ICE'
+                    ));
+                } else if (p.type === 'LAVA') {
+                    particles.push(new Particle(
+                        px,
+                        p.y + 2,
+                        (Math.random() - 0.5) * 0.9,
+                        -0.8 - Math.random() * 1.6,
+                        2 + Math.random() * 2.8,
+                        Math.random() > 0.5 ? '#fde047' : (Math.random() > 0.5 ? '#fb923c' : '#ef4444'),
+                        25 + Math.random() * 22,
+                        'LAVA'
+                    ));
+                }
+            }
+        }
+
+        // 화면 하단 콤보 전용 파티클 클래스 (블러 없이 경량화하여 프레임 드랍 방지)
+        class ComboParticle {
+            constructor(x, y, vx, vy, size, color, life, shape = 'STAR') {
+                this.x = x;
+                this.y = y;
+                this.vx = vx;
+                this.vy = vy;
+                this.size = size;
+                this.color = color;
+                this.life = life;
+                this.maxLife = life;
+                this.shape = shape;
+                this.rot = Math.random() * Math.PI * 2;
+                this.vRot = (Math.random() - 0.5) * 0.25;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vx *= 0.96;
+                this.vy = this.vy * 0.96 + 0.05;
+                this.rot += this.vRot;
+                this.life--;
+            }
+
+            draw() {
+                const alpha = Math.max(0, this.life / this.maxLife);
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(this.rot);
+                ctx.fillStyle = this.color;
+
+                if (this.shape === 'STAR') {
+                    // 4각 반짝이 별 (외곽 소프트 후광 + 중심 별)
+                    const r = this.size * (0.4 + 0.6 * alpha);
+                    ctx.globalAlpha = alpha * 0.3;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, r * 1.15, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.globalAlpha = alpha;
+                    ctx.beginPath();
+                    for (let i = 0; i < 4; i++) {
+                        const a = (i * Math.PI) / 2;
+                        ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+                        ctx.lineTo(Math.cos(a + Math.PI / 4) * (r * 0.35), Math.sin(a + Math.PI / 4) * (r * 0.35));
+                    }
+                    ctx.closePath();
+                    ctx.fill();
+                } else {
+                    const r = this.size * alpha + 0.5;
+                    ctx.globalAlpha = alpha * 0.3;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, r * 1.8, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.globalAlpha = alpha;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, r, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.restore();
+            }
+        }
+
+        // 콤보 단계별 색상/칭호 테마 반환
+        function getComboTheme(combo, now) {
+            if (combo >= 7) {
+                const hue = (now * 0.25) % 360;
+                return {
+                    top: `hsl(${hue}, 100%, 75%)`,
+                    bottom: `hsl(${(hue + 80) % 360}, 100%, 55%)`,
+                    glow: `hsl(${(hue + 40) % 360}, 100%, 60%)`,
+                    border: `hsl(${(hue + 20) % 360}, 100%, 75%)`,
+                    icon: '👑',
+                    subtitle: '전설의 점퍼!',
+                    colors: ['#f472b6', '#fde047', '#4ade80', '#38bdf8', '#c084fc']
+                };
+            }
+            if (combo >= 5) {
+                return {
+                    top: '#fef08a',
+                    bottom: '#f43f5e',
+                    glow: '#fb7185',
+                    border: '#fda4af',
+                    icon: '💥',
+                    subtitle: '울트라 피버!',
+                    colors: ['#fef08a', '#fb7185', '#f43f5e', '#c084fc']
+                };
+            }
+            if (combo >= 3) {
+                return {
+                    top: '#fef9c3',
+                    bottom: '#f59e0b',
+                    glow: '#fbbf24',
+                    border: '#fde047',
+                    icon: '🔥',
+                    subtitle: '슈퍼 콤보!',
+                    colors: ['#fef08a', '#fbbf24', '#fb923c', '#ffffff']
+                };
+            }
+            return {
+                top: '#bbf7d0',
+                bottom: '#06b6d4',
+                glow: '#34d399',
+                border: '#6ee7b7',
+                icon: '⚡',
+                subtitle: '연속 퍼펙트!',
+                colors: ['#4ade80', '#22d3ee', '#bbf7d0', '#ffffff']
+            };
+        }
+
+        // 퍼펙트 성공 시 하단 콤보 폭발 이펙트 트리거
+        function triggerComboEffect(combo) {
+            const now = performance.now();
+            comboPopupTime = now;
+
+            const cx = canvas.width / 2;
+            const cy = canvas.height - 62;
+            const theme = getComboTheme(combo, now);
+
+            // 2연속 이상일 때 충격파 링 추가
+            if (combo >= 2) {
+                comboShockwaves.push({
+                    x: cx, y: cy, radius: 18, maxRadius: 115 + Math.min(45, combo * 6),
+                    alpha: 0.95, color: theme.glow, lineWidth: 5
+                });
+                comboShockwaves.push({
+                    x: cx, y: cy, radius: 8, maxRadius: 85 + Math.min(35, combo * 5),
+                    alpha: 0.8, color: '#ffffff', lineWidth: 3
+                });
+            }
+
+            // 방사형 별빛 파티클 생성 (최대 개수 제한으로 부드러운 프레임 유지)
+            const count = combo === 1 ? 8 : Math.min(28, 12 + combo * 3);
+            for (let i = 0; i < count; i++) {
+                const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35;
+                const speed = (combo === 1 ? 1.8 : 2.8) + Math.random() * (combo >= 3 ? 4.2 : 3.0);
+                comboParticles.push(new ComboParticle(
+                    cx + (Math.random() - 0.5) * 60,
+                    cy + (Math.random() - 0.5) * 18,
+                    Math.cos(angle) * speed * 1.35,
+                    Math.sin(angle) * speed * 0.85 - 1.2,
+                    3.5 + Math.random() * 4.5,
+                    theme.colors[Math.floor(Math.random() * theme.colors.length)],
+                    28 + Math.random() * 22,
+                    Math.random() > 0.3 ? 'STAR' : 'CIRCLE'
+                ));
+            }
+            if (comboParticles.length > 55) {
+                comboParticles.splice(0, comboParticles.length - 55);
+            }
+        }
+
+        // 화면 하단 연속 퍼펙트 콤보 UI 및 이펙트 업데이트/그리기
+        function updateAndDrawComboUI(now) {
+            const cx = canvas.width / 2;
+            const cy = canvas.height - 62;
+
+            // 1. 콤보 유지 중 은은한 주변 반짝이 지속 생성 (2연속 이상)
+            if (perfectCombo >= 2 && comboParticles.length < 45 && Math.random() < Math.min(0.4, 0.16 + perfectCombo * 0.03)) {
+                const theme = getComboTheme(perfectCombo, now);
+                comboParticles.push(new ComboParticle(
+                    cx + (Math.random() - 0.5) * 160,
+                    cy + (Math.random() - 0.5) * 34,
+                    (Math.random() - 0.5) * 0.8,
+                    -0.7 - Math.random() * 1.1,
+                    2.5 + Math.random() * 3,
+                    theme.colors[Math.floor(Math.random() * theme.colors.length)],
+                    24 + Math.random() * 16,
+                    'STAR'
+                ));
+            }
+
+            // 2. 충격파 링 업데이트 및 그리기 (블러 없이 경량 이중 선으로 발광 표현)
+            for (let i = comboShockwaves.length - 1; i >= 0; i--) {
+                const sw = comboShockwaves[i];
+                sw.radius += (sw.maxRadius - sw.radius) * 0.14 + 1.2;
+                sw.alpha -= 0.038;
+                if (sw.alpha <= 0) {
+                    comboShockwaves.splice(i, 1);
+                    continue;
+                }
+                ctx.save();
+                ctx.strokeStyle = sw.color;
+                ctx.globalAlpha = sw.alpha * 0.3;
+                ctx.lineWidth = sw.lineWidth * sw.alpha * 2.4;
+                ctx.beginPath();
+                ctx.ellipse(sw.x, sw.y, sw.radius, sw.radius * 0.42, 0, 0, Math.PI * 2);
+                ctx.stroke();
+
+                ctx.globalAlpha = sw.alpha;
+                ctx.lineWidth = sw.lineWidth * sw.alpha;
+                ctx.beginPath();
+                ctx.ellipse(sw.x, sw.y, sw.radius, sw.radius * 0.42, 0, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+            }
+
+            // 3. 콤보 배너 본체 그리기
+            if (perfectCombo >= 1) {
+                const theme = getComboTheme(perfectCombo, now);
+                const age = (now - comboPopupTime) / 1000;
+                const popScale = age < 0.32 ? 1 + Math.sin((age / 0.32) * Math.PI) * (perfectCombo >= 2 ? 0.38 : 0.18) : 1;
+                const bobY = Math.sin(now * 0.006) * (perfectCombo >= 2 ? 3.5 : 1.5);
+                const tilt = age < 0.25 && perfectCombo >= 2 ? Math.sin(age * 45) * 0.06 : 0;
+
+                ctx.save();
+                ctx.translate(cx, cy + bobY);
+                ctx.rotate(tilt);
+                ctx.scale(popScale, popScale);
+
+                if (perfectCombo === 1) {
+                    // 1회 퍼펙트: 깔끔한 시작 배지
+                    ctx.fillStyle = 'rgba(74, 222, 128, 0.18)';
+                    ctx.beginPath();
+                    ctx.roundRect(-82, -22, 164, 44, 22);
+                    ctx.fill();
+
+                    ctx.fillStyle = 'rgba(17, 24, 39, 0.72)';
+                    ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.roundRect(-78, -18, 156, 36, 18);
+                    ctx.fill();
+                    ctx.stroke();
+
+                    ctx.fillStyle = '#86efac';
+                    ctx.font = 'bold 15px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('✨ 1 PERFECT', 0, 1);
+                } else {
+                    // 2연속 이상: 화려한 회전 후광 + 네온 배너 + 그라데이션 텍스트
+                    const rayCount = perfectCombo >= 5 ? 12 : 8;
+                    ctx.save();
+                    ctx.rotate(now * 0.0018);
+                    ctx.fillStyle = theme.glow;
+                    for (let i = 0; i < rayCount; i++) {
+                        ctx.rotate((Math.PI * 2) / rayCount);
+                        ctx.globalAlpha = 0.12 + 0.05 * Math.sin(now * 0.008 + i);
+                        ctx.beginPath();
+                        ctx.moveTo(0, 0);
+                        ctx.lineTo(92, -9);
+                        ctx.lineTo(92, 9);
+                        ctx.closePath();
+                        ctx.fill();
+                    }
+                    ctx.restore();
+
+                    // 외곽 네온 글로우 캡슐 (블러 대신 반투명 레이어 사용)
+                    const pillW = 210;
+                    const pillH = 58;
+                    ctx.save();
+                    ctx.globalAlpha = 0.25;
+                    ctx.fillStyle = theme.glow;
+                    ctx.beginPath();
+                    ctx.roundRect(-pillW / 2 - 5, -pillH / 2 - 5, pillW + 10, pillH + 10, 34);
+                    ctx.fill();
+                    ctx.restore();
+
+                    // 반짝이는 유리 질감 캡슐 배경
+                    ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+                    ctx.beginPath();
+                    ctx.roundRect(-pillW / 2, -pillH / 2, pillW, pillH, 29);
+                    ctx.fill();
+
+                    // 배너 내부 흐르는 빛(쉬머) 효과
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.roundRect(-pillW / 2, -pillH / 2, pillW, pillH, 29);
+                    ctx.clip();
+                    const sweepX = ((now * 0.16) % (pillW + 100)) - pillW / 2 - 50;
+                    const sweepGrad = ctx.createLinearGradient(sweepX - 24, -pillH / 2, sweepX + 24, pillH / 2);
+                    sweepGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+                    sweepGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.28)');
+                    sweepGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+                    ctx.fillStyle = sweepGrad;
+                    ctx.fillRect(-pillW / 2, -pillH / 2, pillW, pillH);
+                    ctx.restore();
+
+                    // 네온 테두리
+                    ctx.strokeStyle = theme.border;
+                    ctx.lineWidth = 2.5;
+                    ctx.beginPath();
+                    ctx.roundRect(-pillW / 2, -pillH / 2, pillW, pillH, 29);
+                    ctx.stroke();
+
+                    // 메인 콤보 숫자 + 텍스트 (그라데이션 + 외곽선)
+                    const textGrad = ctx.createLinearGradient(0, -24, 0, 12);
+                    textGrad.addColorStop(0, theme.top);
+                    textGrad.addColorStop(1, theme.bottom);
+
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.font = '900 25px Arial';
+                    ctx.lineWidth = 5;
+                    ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+                    const comboLabel = `${theme.icon} ${perfectCombo} COMBO!`;
+                    ctx.strokeText(comboLabel, 0, -6);
+                    ctx.fillStyle = textGrad;
+                    ctx.fillText(comboLabel, 0, -6);
+
+                    // 하단 서브 타이틀
+                    ctx.font = 'bold 12px Arial';
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillText(theme.subtitle, 0, 16);
+                }
+
+                ctx.restore();
+            }
+
+            // 4. 콤보 파티클 업데이트 및 그리기
+            for (let i = comboParticles.length - 1; i >= 0; i--) {
+                comboParticles[i].update();
+                comboParticles[i].draw();
+                if (comboParticles[i].life <= 0) comboParticles.splice(i, 1);
+            }
+        }
+
         class Player {
             constructor(x, y) {
                 this.x = x;
@@ -143,6 +566,7 @@
 
                 this.isGrounded = false;
                 isOnLava = false;
+                isOnIce = false;
                 showShop = false;
                 this.tick += 0.15; // 모션 타이머 증가
             }
@@ -337,9 +761,11 @@
                 this.width = width;
                 this.height = height;
                 this.type = type; 
+                this.fxSeed = Math.random() * Math.PI * 2; // 발판별 애니메이션 위상차
             }
 
             draw() {
+                const time = performance.now() * 0.003 + this.fxSeed;
                 ctx.save();
                 
                 // 플랫폼 그림자 및 글로벌 효과
@@ -347,35 +773,149 @@
                 ctx.shadowBlur = 12;
                 ctx.shadowOffsetY = 6;
 
-                // 플랫폼 색상 설정 및 발광 효과
                 if (this.type === 'NORMAL') {
                     ctx.fillStyle = '#5c3a21'; // 고급스러운 갈색
+                    ctx.beginPath();
+                    ctx.roundRect(this.x, this.y, this.width, this.height, 8);
+                    ctx.fill();
+
+                    // 플랫폼 위쪽 하이라이트 (입체감 부여)
+                    ctx.shadowColor = 'transparent';
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+                    ctx.beginPath();
+                    ctx.roundRect(this.x, this.y, this.width, this.height * 0.4, 8);
+                    ctx.fill();
                 } else if (this.type === 'ICE') {
-                    ctx.fillStyle = 'rgba(135, 206, 235, 0.8)';
-                    ctx.shadowColor = 'rgba(135, 206, 235, 0.8)'; // 파란 빛
-                    ctx.shadowBlur = 20;
+                    // 화려한 얼음 발판 그라데이션 & 네온 글로우
+                    const pulse = 0.5 + 0.5 * Math.sin(time * 2);
+                    const iceGrad = ctx.createLinearGradient(this.x, this.y, this.x, this.y + this.height);
+                    iceGrad.addColorStop(0, '#e0f2fe');
+                    iceGrad.addColorStop(0.45, '#7dd3fc');
+                    iceGrad.addColorStop(1, '#0284c7');
+
+                    ctx.shadowColor = `rgba(56, 189, 248, ${0.65 + pulse * 0.35})`;
+                    ctx.shadowBlur = 18 + pulse * 10;
+                    ctx.fillStyle = iceGrad;
+                    ctx.beginPath();
+                    ctx.roundRect(this.x, this.y, this.width, this.height, 8);
+                    ctx.fill();
+
+                    // 발판 내부 클리핑 후 흐르는 유리 광택(쉬머) 효과
+                    ctx.save();
+                    ctx.shadowColor = 'transparent';
+                    ctx.beginPath();
+                    ctx.roundRect(this.x, this.y, this.width, this.height, 8);
+                    ctx.clip();
+
+                    const shimmerX = this.x + ((time * 45) % (this.width + 70)) - 35;
+                    const shimmerGrad = ctx.createLinearGradient(shimmerX - 18, this.y, shimmerX + 18, this.y + this.height);
+                    shimmerGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+                    shimmerGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.65)');
+                    shimmerGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+                    ctx.fillStyle = shimmerGrad;
+                    ctx.beginPath();
+                    ctx.moveTo(shimmerX - 12, this.y);
+                    ctx.lineTo(shimmerX + 12, this.y);
+                    ctx.lineTo(shimmerX - 2, this.y + this.height);
+                    ctx.lineTo(shimmerX - 26, this.y + this.height);
+                    ctx.closePath();
+                    ctx.fill();
+
+                    // 상단 서리 하이라이트
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+                    ctx.fillRect(this.x, this.y, this.width, 4);
+                    ctx.restore();
+
+                    // 얼음 외곽 크리스탈 테두리
+                    ctx.shadowColor = 'transparent';
+                    ctx.strokeStyle = 'rgba(224, 242, 254, 0.9)';
+                    ctx.lineWidth = 1.5;
+                    ctx.beginPath();
+                    ctx.roundRect(this.x, this.y, this.width, this.height, 8);
+                    ctx.stroke();
+
+                    // 하단 고드름 장식
+                    const icicleCount = Math.max(3, Math.floor(this.width / 24));
+                    ctx.fillStyle = 'rgba(186, 230, 253, 0.85)';
+                    for (let i = 0; i < icicleCount; i++) {
+                        const ix = this.x + 12 + (i * (this.width - 24)) / Math.max(1, icicleCount - 1);
+                        const ih = 5 + ((i * 7 + Math.floor(this.fxSeed * 10)) % 6);
+                        ctx.beginPath();
+                        ctx.moveTo(ix - 3.5, this.y + this.height - 1);
+                        ctx.lineTo(ix + 3.5, this.y + this.height - 1);
+                        ctx.lineTo(ix, this.y + this.height + ih);
+                        ctx.closePath();
+                        ctx.fill();
+                    }
+
+                    // 반짝이는 별빛 스파클
+                    const sparkAlpha = 0.4 + 0.6 * Math.abs(Math.sin(time * 2.5));
+                    const sx = this.x + this.width * 0.22;
+                    const sy = this.y + 4;
+                    ctx.strokeStyle = `rgba(255, 255, 255, ${sparkAlpha})`;
+                    ctx.lineWidth = 1.5;
+                    ctx.beginPath();
+                    ctx.moveTo(sx - 4, sy); ctx.lineTo(sx + 4, sy);
+                    ctx.moveTo(sx, sy - 4); ctx.lineTo(sx, sy + 4);
+                    ctx.stroke();
                 } else if (this.type === 'LAVA') {
-                    ctx.fillStyle = '#e11d48';
-                    ctx.shadowColor = 'rgba(225, 29, 72, 0.8)'; // 빨간 빛
-                    ctx.shadowBlur = 20;
+                    // 일렁이는 용암 발판 그라데이션 & 강렬한 열기 글로우
+                    const pulse = 0.5 + 0.5 * Math.sin(time * 3);
+                    const lavaGrad = ctx.createLinearGradient(this.x, this.y, this.x, this.y + this.height);
+                    lavaGrad.addColorStop(0, '#fb923c');
+                    lavaGrad.addColorStop(0.4, '#e11d48');
+                    lavaGrad.addColorStop(1, '#7f1d1d');
+
+                    ctx.shadowColor = `rgba(249, 115, 22, ${0.7 + pulse * 0.3})`;
+                    ctx.shadowBlur = 20 + pulse * 12;
+                    ctx.fillStyle = lavaGrad;
+                    ctx.beginPath();
+                    ctx.roundRect(this.x, this.y, this.width, this.height, 8);
+                    ctx.fill();
+
+                    // 내부 마그마 균열(빛나는 용암 맥동)
+                    ctx.save();
+                    ctx.shadowColor = 'transparent';
+                    ctx.beginPath();
+                    ctx.roundRect(this.x, this.y, this.width, this.height, 8);
+                    ctx.clip();
+
+                    ctx.strokeStyle = `rgba(254, 240, 138, ${0.55 + pulse * 0.45})`;
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    const segments = Math.max(4, Math.floor(this.width / 18));
+                    for (let i = 0; i <= segments; i++) {
+                        const lx = this.x + (this.width / segments) * i;
+                        const ly = this.y + this.height * 0.5 + Math.sin(time * 2.5 + i * 1.4) * 4;
+                        if (i === 0) ctx.moveTo(lx, ly);
+                        else ctx.lineTo(lx, ly);
+                    }
+                    ctx.stroke();
+
+                    // 상단 작열하는 테두리
+                    ctx.fillStyle = `rgba(253, 224, 71, ${0.4 + pulse * 0.35})`;
+                    ctx.fillRect(this.x, this.y, this.width, 3);
+                    ctx.restore();
+
+                    // 외곽 붉은빛 테두리
+                    ctx.shadowColor = 'transparent';
+                    ctx.strokeStyle = `rgba(253, 186, 116, ${0.7 + pulse * 0.3})`;
+                    ctx.lineWidth = 1.5;
+                    ctx.beginPath();
+                    ctx.roundRect(this.x, this.y, this.width, this.height, 8);
+                    ctx.stroke();
                 }
 
-                // 둥근 사각형 그리기
-                ctx.beginPath();
-                ctx.roundRect(this.x, this.y, this.width, this.height, 8);
-                ctx.fill();
+                // 특수 발판 중앙 아이콘 표시
+                ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+                ctx.shadowBlur = 4;
+                ctx.font = '14px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                if (this.type === 'ICE') ctx.fillText("🧊", this.x + this.width/2, this.y + this.height/2 + 1);
+                if (this.type === 'LAVA') ctx.fillText("🔥", this.x + this.width/2, this.y + this.height/2 + 1);
 
-                // 플랫폼 위쪽 하이라이트 (입체감 부여)
-                ctx.shadowColor = 'transparent';
-                ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
-                ctx.beginPath();
-                ctx.roundRect(this.x, this.y, this.width, this.height * 0.4, 8);
-                ctx.fill();
-                
                 ctx.restore();
-
-                if (this.type === 'ICE') ctx.fillText("🧊", this.x + this.width/2, this.y + this.height/2);
-                if (this.type === 'LAVA') ctx.fillText("🔥", this.x + this.width/2, this.y + this.height/2);
             }
         }
 
@@ -429,6 +969,12 @@
             lastJumpQuality = 'NONE';
             gaugeAngle = 0;
             isSpacePressed = false;
+            chargeInput = null;
+            particles = [];
+            perfectCombo = 0;
+            comboPopupTime = 0;
+            comboParticles = [];
+            comboShockwaves = [];
             
             // 상점 및 상태 초기화
             hasForcedPerfect = false;
@@ -436,6 +982,10 @@
             jumpPowerMultiplier = 1.0;
             merchantVisited = false;
             savedPosition = null;
+
+            // 타이머 초기화
+            elapsedTime = 0;
+            lastFrameTime = performance.now();
 
             // 기초 플랫폼 세팅
             platforms = [
@@ -507,6 +1057,7 @@
                         
                         if (p.type === 'ICE') {
                             player.vx *= 0.9; // 미끄러짐
+                            isOnIce = true;
                         } else {
                             player.vx = 0; 
                         }
@@ -548,6 +1099,7 @@
                     cameraY = savedPosition.cameraY;
                     player.isGrounded = true;
                     hasTimeReversal = false; // 아이템 1회 소모
+                    perfectCombo = 0;
                     lastJumpQuality = '시간 역행!';
                 } else {
                     gameState = 'OVER';
@@ -576,15 +1128,21 @@
                 lastJumpQuality = '아이템 퍼펙트!';
                 powerMultiplier = 1.0;
                 hasForcedPerfect = false; // 아이템 1회 소모
+                perfectCombo++;
+                triggerComboEffect(perfectCombo);
             } else if (gaugeAngle >= pMin && gaugeAngle <= pMax) {
                 lastJumpQuality = 'PERFECT';
                 powerMultiplier = 1.0;
+                perfectCombo++;
+                triggerComboEffect(perfectCombo);
             } else if (gaugeAngle >= pMin - goodMargin && gaugeAngle <= pMax + goodMargin) {
                 lastJumpQuality = 'GOOD';
                 powerMultiplier = 0.7;
+                perfectCombo = 0;
             } else {
                 lastJumpQuality = 'BAD';
                 powerMultiplier = 0.4;
+                perfectCombo = 0;
             }
 
             // 점프력 증가 아이템(jumpPowerMultiplier) 곱하기 적용
@@ -695,8 +1253,56 @@
         function gameLoop() {
             if (gameState !== 'PLAYING') return;
 
+            // 경과 시간 업데이트
+            const now = performance.now();
+            elapsedTime += now - lastFrameTime;
+            lastFrameTime = now;
+
             player.update();
             checkCollisions();
+
+            // 화면에 보이는 특수 발판 주변 파티클 생성
+            for (let p of platforms) {
+                if (p.y > cameraY - 60 && p.y < cameraY + canvas.height + 60) {
+                    if (p.type === 'ICE' && Math.random() < 0.08) {
+                        spawnPlatformParticles(p, 1);
+                    } else if (p.type === 'LAVA' && Math.random() < 0.16) {
+                        spawnPlatformParticles(p, 1);
+                    }
+                }
+            }
+
+            // 캐릭터가 특수 발판 위에 있을 때 발밑 이펙트 추가 생성
+            if (player.isGrounded && isOnIce && Math.abs(player.vx) > 0.3 && Math.random() < 0.45) {
+                particles.push(new Particle(
+                    player.x + (Math.random() - 0.5) * 18,
+                    player.y + player.radius - 2,
+                    -player.vx * 0.25 + (Math.random() - 0.5) * 0.8,
+                    -0.8 - Math.random() * 1.0,
+                    3 + Math.random() * 2,
+                    '#e0f2fe',
+                    20 + Math.random() * 12,
+                    'ICE'
+                ));
+            }
+            if (player.isGrounded && isOnLava && Math.random() < 0.4) {
+                particles.push(new Particle(
+                    player.x + (Math.random() - 0.5) * 20,
+                    player.y + player.radius - 2,
+                    (Math.random() - 0.5) * 1.2,
+                    -1.2 - Math.random() * 1.6,
+                    2.5 + Math.random() * 2.5,
+                    Math.random() > 0.5 ? '#fde047' : '#fb923c',
+                    22 + Math.random() * 14,
+                    'LAVA'
+                ));
+            }
+
+            // 파티클 업데이트
+            for (let i = particles.length - 1; i >= 0; i--) {
+                particles[i].update();
+                if (particles[i].life <= 0) particles.splice(i, 1);
+            }
 
             if (isSpacePressed && player.isGrounded) {
                 let speed = CONFIG.gaugeSpeed;
@@ -731,6 +1337,7 @@
             flag.draw();
             merchant.draw();
             platforms.forEach(p => p.draw());
+            particles.forEach(pt => pt.draw());
             player.draw();
             drawFloatingGauge(); // 카메라 안으로 이동하여 캐릭터 옆에 딱 붙어있게 처리
 
@@ -761,7 +1368,28 @@
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
             ctx.fillText(`높이: ${currentHeight}m`, 25, 33);
+
+            // 9. 우측 상단 타이머 UI 표시
+            const totalSeconds = Math.floor(elapsedTime / 1000);
+            const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
+            const seconds = String(totalSeconds % 60).padStart(2, '0');
+            const boxWidth = 110;
+            const boxX = canvas.width - boxWidth - 15;
+
+            ctx.fillStyle = 'rgba(17, 24, 39, 0.6)';
+            ctx.beginPath();
+            ctx.roundRect(boxX, 15, boxWidth, 36, 8);
+            ctx.fill();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 16px Arial';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`⏱️ ${minutes}:${seconds}`, boxX + boxWidth / 2, 33);
             ctx.restore();
+
+            // 10. 화면 하단 연속 퍼펙트 콤보 이펙트 렌더링
+            updateAndDrawComboUI(now);
 
             requestAnimationFrame(gameLoop);
         }
@@ -801,6 +1429,8 @@
             document.getElementById('shopScreen').classList.add('hidden');
             gameState = 'PLAYING';
             isSpacePressed = false;
+            chargeInput = null;
+            lastFrameTime = performance.now(); // 상점 이용 시간은 타이머에서 제외
             requestAnimationFrame(gameLoop); // 게임 화면 다시 재생
         }
 
@@ -808,42 +1438,70 @@
             hasForcedPerfect = true;
             closeShop();
         });
+
         document.getElementById('itemTimeBtn').addEventListener('click', () => {
             hasTimeReversal = true;
             closeShop();
         });
+
         document.getElementById('itemJumpBtn').addEventListener('click', () => {
-            jumpPowerMultiplier = 1.05;
+            jumpPowerMultiplier += 0.05;
             closeShop();
         });
-        // ---------------------------------
 
+        // 마우스 이동 (조준 방향 업데이트)
         canvas.addEventListener('mousemove', (e) => {
             const rect = canvas.getBoundingClientRect();
-            mouseX = e.clientX - rect.left;
-            mouseY = e.clientY - rect.top;
+            mouseX = (e.clientX - rect.left) * (canvas.width / rect.width);
+            mouseY = (e.clientY - rect.top) * (canvas.height / rect.height);
         });
 
-        window.addEventListener('keydown', (e) => {
-            if (e.code === 'Space') {
-                e.preventDefault(); 
-                if (gameState === 'PLAYING' && player.isGrounded && !isSpacePressed) {
+        // 마우스 좌클릭 조작 (게이지 충전 및 점프, 스페이스바와 중첩 방지)
+        canvas.addEventListener('mousedown', (e) => {
+            if (e.button === 0) {
+                e.preventDefault();
+                if (gameState === 'PLAYING' && chargeInput === null && !isSpacePressed && player.isGrounded) {
+                    chargeInput = 'MOUSE';
                     isSpacePressed = true;
-                    gaugeAngle = 0; 
+                    gaugeAngle = 0;
+                    gaugeDirection = 1;
                 }
             }
-        }, { passive: false });
+        });
 
-        window.addEventListener('keyup', (e) => {
-            if (e.code === 'Space') {
-                e.preventDefault();
-                if (gameState === 'PLAYING' && isSpacePressed) {
+        window.addEventListener('mouseup', (e) => {
+            if (e.button === 0) {
+                if (gameState === 'PLAYING' && chargeInput === 'MOUSE' && isSpacePressed) {
+                    chargeInput = null;
                     isSpacePressed = false;
                     executeJump();
                 }
             }
         });
 
+        // 스페이스바 조작 (게이지 충전 및 점프, 마우스 좌클릭과 중첩 방지)
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                if (gameState === 'PLAYING' && chargeInput === null && !isSpacePressed && player.isGrounded) {
+                    chargeInput = 'SPACE';
+                    isSpacePressed = true;
+                    gaugeAngle = 0;
+                    gaugeDirection = 1;
+                }
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                if (gameState === 'PLAYING' && chargeInput === 'SPACE' && isSpacePressed) {
+                    chargeInput = null;
+                    isSpacePressed = false;
+                    executeJump();
+                }
+            }
+        });
     </script>
 </body>
 </html>
